@@ -1,8 +1,11 @@
+import pandas as pd
 import geopandas as gpd
 import pytest
 import networkx as nx
 from networkx.utils.misc import graphs_equal
-from shapely.geometry import Point
+from shapely.geometry import Point, LineString
+from pandas.testing import assert_frame_equal
+from pathlib import Path
 
 import fixbikenet as fbn
 from fixbikenet import constants, settings
@@ -15,7 +18,11 @@ from fixbikenet.utils import (
     find_potential_gaps,
     find_actual_gaps,
     rank_gaps_by_b,
-    assign_pbi_to_edges
+    assign_pbi_to_edges,
+    add_point_data_to_net,
+    _import_data_files,
+    bike_infra_mapping_gdf,
+    _get_weighted_distances
 )
 
 fbn.constants._ROUTING_PENALTY = {0: 5, 1: 1}
@@ -73,7 +80,7 @@ def create_validation_graph():
     nx.set_edge_attributes(G, attributes)
     return G
 
-def test_assign_pbi_to_edges(create_test_graph, create_validation_graph):
+def test_edge_infra_mapping(create_test_graph, create_validation_graph):
     assert graphs_equal(assign_pbi_to_edges(create_test_graph), create_validation_graph)
 
 @pytest.fixture
@@ -212,3 +219,263 @@ def create_validation_bs():
 
 def test_rank_gaps_by_b(create_found_paths, create_graph_for_routing, create_validation_ebc, create_validation_bs):
     assert rank_gaps_by_b(create_found_paths, create_graph_for_routing, create_validation_ebc) == create_validation_bs
+
+@pytest.fixture
+def routed_edges_crashes():
+    # Nodes of the graph
+    A = (800,1800)
+    B = (1300,2000)
+    C = (1800,1800)
+    D = (900,1400)
+    E = (1300,1300)
+    F = (1800,1200)
+    G = (800,800)
+    H = (1300,800)
+
+    # Auxiliary nodes
+    Z = (1150,1100)
+
+    g = {
+        'geometry': [
+            LineString([A,B]),
+            LineString([A,D]),
+            LineString([B,C]),
+            LineString([B,E]),
+            LineString([C,F]),
+            LineString([D,E]),
+            LineString([D,G]),
+            LineString([E,F]),
+            LineString([E,Z,H]),
+            LineString([F,H]),
+            LineString([G,H])
+        ]
+    }
+    graph = gpd.GeoDataFrame(g, geometry="geometry", crs = "EPSG:3857")
+    return graph
+
+@pytest.fixture
+def crashes_data():
+    # Points from crashes data          In ESPG:3857
+    I = Point(0.0089832,0.0080848)      # (1000,900)
+    J = Point(0.0125764,0.014373)       # (1400,1600)
+    K = Point(0.0080848,0.0134747)      # (900,1500)
+    L = Point(0.0071865,0.0116781)      # (800,1300)
+    M = Point(0.0062882,0.0134747)      # (700,1500)
+    N = Point(0.0098815,0.0134747)      # (1100,1500)
+    O = Point(0.0161697,0.0026949)      # (1800,300)
+    P = Point(0.014373,0.0116781)       # (1600,1300)
+    Q = Point(0.0071865,0.0089832)      # (800,1000)
+    R = Point(0.0098815,0.0098815)      # (1100,1100)
+    S = Point(0.014373,0.0215596)       # (1600,2400)
+    T = Point(0.017068,0.0152714)       # (1900,1700)
+    U = Point(0.0107798,0.0062882)      # (1200,700)
+    V = Point(0.0089832,0.0161697)      # (1000,1800)
+    W = Point(0.0161697,0.0098815)      # (1800,1100)
+
+    c = {
+        'geometry': [I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W],
+        'num': [1,1,2,3,1,1,1,3,5,1,1,1,1,2,1]
+    }
+    crashes = gpd.GeoDataFrame(c, geometry="geometry", crs = "EPSG:4326")
+    return crashes
+
+@pytest.fixture
+def routed_edges_with_crashes_data():
+    # Nodes of the graph
+    A = (800,1800)
+    B = (1300,2000)
+    C = (1800,1800)
+    D = (900,1400)
+    E = (1300,1300)
+    F = (1800,1200)
+    G = (800,800)
+    H = (1300,800)
+
+    # Auxiliary nodes
+    Z = (1150,1100)
+
+    g = {
+        'num_points': [
+            2,  #[A,B]
+            3,  #[A,D]
+            1,  #[B,C]
+            1,  #[B,E]
+            1,  #[C,F]
+            1,  #[D,E]
+            8,  #[D,G]
+            3,  #[E,F]
+            1,  #[E,Z,H]
+            1,  #[F,H]
+            2,  #[G,H]
+        ],
+        'geometry': [
+            LineString([A,B]),
+            LineString([A,D]),
+            LineString([B,C]),
+            LineString([B,E]),
+            LineString([C,F]),
+            LineString([D,E]),
+            LineString([D,G]),
+            LineString([E,F]),
+            LineString([E,Z,H]),
+            LineString([F,H]),
+            LineString([G,H]),
+        ]
+    }
+    graph = gpd.GeoDataFrame(g, geometry="geometry", crs = "EPSG:3857")
+    return graph
+
+def test_add_point_data_to_net_case_success_simple(routed_edges_crashes, crashes_data, routed_edges_with_crashes_data):
+    constants._CRS_CALCULATIONS = '3857'
+    settings.import_point_data_snap_distance = 500
+    assert_frame_equal(
+        add_point_data_to_net(crashes_data, routed_edges_crashes),
+        routed_edges_with_crashes_data,
+        check_dtype=False
+    )
+
+
+@pytest.fixture
+def turin_routed_edges_crashes():
+    g = gpd.read_file("./tests/test_data/turin_edges_gdf.gpkg")
+    return g
+
+
+@pytest.fixture
+def turin_accidents_data():
+    c = gpd.read_file("./tests/test_data/turin_crashes.gpkg")
+    return c
+
+
+@pytest.fixture
+def turin_routed_edges_with_crashes_data():
+    g = gpd.read_file("./tests/test_data/turin_edges_gdf_with_crashes.gpkg")
+    return g
+
+
+def test_add_point_data_to_net_case_success_turin(turin_accidents_data, turin_routed_edges_crashes,
+                                                  turin_routed_edges_with_crashes_data):
+    constants._CRS_CALCULATIONS = '3857'
+    settings.import_point_data_snap_distance = 500
+    result = add_point_data_to_net(turin_accidents_data, turin_routed_edges_crashes)
+
+    diff_mask = result['num_points'] != turin_routed_edges_with_crashes_data['num_points']
+    if diff_mask.any():
+        print("\n\nDifferences found:")
+        print(result.loc[diff_mask, ['num_points']])
+        print("\nExpected:")
+        print(turin_routed_edges_with_crashes_data.loc[diff_mask, ['num_points']])
+
+    assert_frame_equal(
+        add_point_data_to_net(turin_accidents_data, turin_routed_edges_crashes),
+        turin_routed_edges_with_crashes_data,
+        check_dtype=False
+    )
+
+
+def create_import_test_files(test_data_dir):
+    test_data_dir.mkdir(parents=True, exist_ok=True)
+    point_data_file = test_data_dir / "point_data.gpkg"
+    trip_data_file = test_data_dir / "trip_data.csv"
+
+    # Create point data
+    point_data = gpd.GeoDataFrame({"id": [1, 2], "name": ["Point A", "Point B"], "geometry": [Point(12.0, 55.0), Point(12.1, 55.1)]},crs="EPSG:4326")
+    point_data.to_file(point_data_file, driver="GPKG")
+
+    # Create trip data
+    trip_data = pd.DataFrame({"trip_id": [101, 102], "duration": [15, 25], "distance": [1000, 2000]})
+    trip_data.to_csv(trip_data_file, index=False)
+
+    return point_data_file, trip_data_file
+
+def test__import_data_files():
+    test_data_dir = Path(__file__).parent / "test_data"
+    point_data_file, trip_data_file = create_import_test_files(test_data_dir)
+
+    settings.import_path = str(test_data_dir) + "/"
+
+    import_files = {
+        "point_data": point_data_file.name,
+        "trip_data": trip_data_file.name,
+    }
+
+    num_data_files, point_data, trip_data = _import_data_files(import_files)
+
+    assert num_data_files == 2
+    assert isinstance(point_data, gpd.GeoDataFrame)
+    assert isinstance(trip_data, pd.DataFrame)
+    assert len(point_data) == 2
+    assert len(trip_data) == 2
+
+
+@pytest.fixture
+def bike_infra_graph():
+    g = nx.MultiDiGraph()
+    g.add_edge(1, 2, key=0, pbi=1)
+    g.add_edge(2, 3, key=0, pbi=0)
+    g.add_edge(3, 4, key=1, pbi=1)
+    return g
+
+
+@pytest.fixture
+def bike_infra_edges_gdf():
+    gdf = gpd.GeoDataFrame({"length": [100, 200, 300], "geometry":[LineString([(0, 0), (1, 0)]), LineString([(1, 0), (2, 0)]), LineString([(2, 0), (3, 0)])]}, index=pd.MultiIndex.from_tuples([(1, 2, 0), (2, 3, 0), (3, 4, 1)], names=["u", "v", "key"]),crs="EPSG:32632")
+    return gdf
+
+def test_bike_infra_mapping_gdf(bike_infra_graph, bike_infra_edges_gdf):
+    result = bike_infra_mapping_gdf(bike_infra_graph, bike_infra_edges_gdf)
+
+    assert isinstance(result, gpd.GeoDataFrame)
+    assert len(result) == 3
+
+    assert result["pbi"].tolist() == [1, 0, 1]
+
+    assert "length" in result.columns
+    assert result.geometry.notna().all()
+    assert result.crs == bike_infra_edges_gdf.crs
+    assert result.index.equals(bike_infra_edges_gdf.index)
+
+@pytest.fixture
+def weighted_distances_graph():
+    B = nx.MultiGraph()
+
+    B.add_edge(1, 2, key=0, distance=1000, num_types=10)
+    B.add_edge(2, 3, key=0, distance=2000, num_types=10)
+    B.add_edge(3, 4, key=0, distance=500, num_types=10)
+    B.add_edge(4, 4, key=0, distance=0, num_types=5)
+
+    return B
+
+
+@pytest.mark.parametrize("inverted", [False, True])
+def test__get_weighted_distances(weighted_distances_graph, inverted):
+    B = weighted_distances_graph
+
+    result = _get_weighted_distances(
+        B,
+        num_types="num_types",
+        inverted=inverted,
+    )
+
+    impact = settings.import_data_impact
+    max_n = 20 + 1e-10
+
+    expected = {}
+
+    for u, v, k, data in B.edges(keys=True, data=True):
+        distance = data["distance"]
+        num_types = data["num_types"]
+
+        if distance == 0:
+            types_per_km = 0
+        else:
+            types_per_km = 1000 * num_types / distance
+
+        if inverted:
+            expected[(u, v, k)] = distance * (1 + impact * (types_per_km / max_n))
+        else:
+            expected[(u, v, k)] = distance / (1 + impact * (types_per_km / max_n))
+
+    assert result.keys() == expected.keys()
+    for edge in expected:
+        assert result[edge] == pytest.approx(expected[edge])
